@@ -206,6 +206,34 @@ create index if not exists orders_seller_idx on public.marketplace_orders(seller
 create index if not exists ai_tasks_user_idx on public.ai_tasks(user_id,created_at desc);
 create index if not exists reports_status_idx on public.content_reports(status,created_at);
 
+-- SECURITY DEFINER helpers avoid recursive RLS checks on membership tables.
+create or replace function public.is_conversation_member(p_conversation_id uuid)
+returns boolean language sql stable security definer set search_path = public
+as $
+  select exists (
+    select 1 from public.conversation_members m
+    where m.conversation_id = p_conversation_id and m.user_id = auth.uid()
+  );
+$;
+
+create or replace function public.is_conversation_creator(p_conversation_id uuid)
+returns boolean language sql stable security definer set search_path = public
+as $
+  select exists (
+    select 1 from public.conversations c
+    where c.id = p_conversation_id and c.created_by = auth.uid()
+  );
+$;
+
+create or replace function public.is_game_participant(p_session_id uuid)
+returns boolean language sql stable security definer set search_path = public
+as $
+  select exists (
+    select 1 from public.game_participants p
+    where p.session_id = p_session_id and p.user_id = auth.uid()
+  );
+$;
+
 -- RLS
 alter table public.media_assets enable row level security;
 alter table public.stories enable row level security;
@@ -249,13 +277,13 @@ with check (auth.uid() = viewer_id);
 
 -- Conversation membership is the access boundary for private messages.
 create policy "members read conversations" on public.conversations for select to authenticated
-using (exists(select 1 from public.conversation_members m where m.conversation_id = id and m.user_id = auth.uid()));
+using (public.is_conversation_member(id));
 create policy "authenticated create conversations" on public.conversations for insert to authenticated
 with check (auth.uid() = created_by);
 create policy "members read membership" on public.conversation_members for select to authenticated
-using (exists(select 1 from public.conversation_members m where m.conversation_id = conversation_id and m.user_id = auth.uid()));
+using (public.is_conversation_member(conversation_id));
 create policy "creator adds initial members" on public.conversation_members for insert to authenticated
-with check (auth.uid() = user_id or exists(select 1 from public.conversations c where c.id = conversation_id and c.created_by = auth.uid()));
+with check (auth.uid() = user_id or public.is_conversation_creator(conversation_id));
 create policy "members update own membership" on public.conversation_members for update to authenticated
 using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "members read messages" on public.messages for select to authenticated
@@ -311,11 +339,11 @@ with check (auth.uid() = user_id);
 
 create policy "published games visible" on public.games for select using (is_published = true);
 create policy "participants read game sessions" on public.game_sessions for select to authenticated
-using (exists(select 1 from public.game_participants p where p.session_id = id and p.user_id = auth.uid()) or auth.uid() = host_id);
+using (public.is_game_participant(id) or auth.uid() = host_id);
 create policy "users host game sessions" on public.game_sessions for insert to authenticated
 with check (auth.uid() = host_id);
 create policy "participants read participants" on public.game_participants for select to authenticated
-using (exists(select 1 from public.game_participants p where p.session_id = session_id and p.user_id = auth.uid()));
+using (public.is_game_participant(session_id));
 create policy "users join as themselves" on public.game_participants for insert to authenticated
 with check (auth.uid() = user_id);
 
